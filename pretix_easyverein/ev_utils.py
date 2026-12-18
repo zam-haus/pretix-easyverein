@@ -44,27 +44,46 @@ def _eV_login(short, email, password) -> requests.Session:
     return s
 
 
-def _eV_onlinebankingimport(session: requests.Session, bankaccount_ids: List[str]):
+def _eV_onlinebankingimport(
+    session: requests.Session, bankaccount_ids: List[str], timeout: int = 300
+):
     r = session.get("https://easyverein.com/app/bookkeeping/")
     _eV_set_csrfheader_from_response(r, session)
     url = "https://easyverein.com/app/finapi/onlinebankingimport/"
     r = session.post(url, json={"bankAccounts": bankaccount_ids})
     r.raise_for_status()
-    _eV_poll_for_onlinebankingimport_completion(session)
+    _eV_poll_for_onlinebankingimport_completion(session, timeout=timeout)
 
 
-def _eV_poll_for_onlinebankingimport_completion(session: requests.Session):
+def _eV_poll_for_onlinebankingimport_completion(
+    session: requests.Session, timeout: int = 300
+):
+    """
+    Poll easyVerein until all onlinebanking import tasks are finished.
+
+    If the tasks did not finish within ``timeout`` seconds, a warning is logged
+    and the function returns anyway, so that the bank data retrieval can continue
+    with whatever data is already available.
+    """
     # logger.info("Waiting for any eV onlinebanking tasks to complete.")
     url = "https://easyverein.com/app/api/get-tasks/"
+    deadline = time.monotonic() + timeout
     retry = True
     while retry:
+        if time.monotonic() >= deadline:
+            logger.warning(
+                "Timeout after %s seconds while waiting for eV onlinebanking import "
+                "tasks to complete. Continuing bank data retrieval anyway.",
+                timeout,
+            )
+            return
         r = session.get(url)
         r.raise_for_status()
         retry = False
         try:
             json = r.json()
         except requests.JSONDecodeError:
-            logger.error("Unable to decode response as json: {r.text}")
+            logger.error(f"Unable to decode response as json: {r.text}")
             time.sleep(5)
             return
         for task in json["tasks"]:
@@ -92,11 +111,11 @@ def _eV_remove_task(session: requests.Session, task_id: str):
 
 
 def eV_trigger_and_wait_for_onlinebankingimport(
-    short, email, password, bankaccount_ids
+    short, email, password, bankaccount_ids, timeout: int = 300
 ):
     session = _eV_login(short, email, password)
     # logger.info("Triggering eV onlinebanking import.")
-    _eV_onlinebankingimport(session, bankaccount_ids)
+    _eV_onlinebankingimport(session, bankaccount_ids, timeout=timeout)
 
 
 def eV_get_bankstatements(api_key, days_back=None, new_api_key_handler=None):
